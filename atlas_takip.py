@@ -1,4 +1,4 @@
-
+```python
 import os
 import re
 import json
@@ -12,77 +12,123 @@ CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 
 STATE_FILE = Path("atlas_fiyat.json")
 
-SAYFALAR = {
-    "Atlas (1M)": "https://www.kopazar.com/knight-online-gold-bar/atlas-gold-bar",
-    "Destan (10M)": "https://www.kopazar.com/knight-online-gold-bar/destan"
+KAYNAK = "GBucuz"
+KAYNAK_URL = "https://gbucuz.com/knight-online-gb-siteleri/kopazar"
+
+SUNUCULAR = {
+    "Atlas (1 GB / 100M)": "Atlas GB YENİ",
+    "Destan (1 GB / 100M)": "Destan GB"
 }
 
-def fiyat_oku(url):
+
+def sayi_oku(metin):
+    eslesme = re.search(r"[\d.]+(?:,\d+)?", metin)
+
+    if not eslesme:
+        raise RuntimeError(f"Fiyat çözümlenemedi: {metin}")
+
+    deger = eslesme.group(0)
+    return float(deger.replace(".", "").replace(",", "."))
+
+
+def fiyatlari_oku():
     response = requests.get(
-        url,
+        KAYNAK_URL,
         headers={"User-Agent": "Mozilla/5.0"},
         timeout=30
     )
     response.raise_for_status()
 
     soup = BeautifulSoup(response.text, "html.parser")
-    metin = " ".join(soup.stripped_strings)
-    metin = re.sub(r"\s+", " ", metin)
 
-    match = re.search(
-        r"([\d.,]+)\s*TL\s*Bize Sat.*?"
-        r"([\d.,]+)\s*TL\s*Satın Al",
-        metin,
-        re.IGNORECASE
-    )
+    bulunan = {}
 
-    if not match:
-        raise RuntimeError(f"Fiyat okunamadı: {url}")
+    for tablo in soup.find_all("table"):
+        for satir in tablo.find_all("tr"):
+            hucreler = satir.find_all(["td", "th"])
 
-    def sayi(deger):
-        return float(deger.replace(".", "").replace(",", "."))
+            if len(hucreler) < 3:
+                continue
 
-    return {
-        "bize_sat": sayi(match.group(1)),
-        "satin_al": sayi(match.group(2))
-    }
+            sunucu = hucreler[0].get_text(" ", strip=True)
+
+            for takip_adi, aranan in SUNUCULAR.items():
+                if sunucu == aranan:
+                    bulunan[ takip_adi ] = {
+                        "satin_al": sayi_oku(
+                            hucreler[1].get_text(" ", strip=True)
+                        ),
+                        "bize_sat": sayi_oku(
+                            hucreler[2].get_text(" ", strip=True)
+                        )
+                    }
+
+    if len(bulunan) != len(SUNUCULAR):
+        raise RuntimeError(
+            "Atlas veya Destan fiyatı bulunamadı. "
+            "Kaynak sayfanın yapısı değişmiş olabilir."
+        )
+
+    return bulunan
+
 
 def telegram(mesaj):
     url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
+
     response = requests.post(
         url,
-        data={"chat_id": CHAT_ID, "text": mesaj},
+        data={
+            "chat_id": CHAT_ID,
+            "text": mesaj
+        },
         timeout=20
     )
+
     response.raise_for_status()
 
     if not response.json().get("ok"):
         raise RuntimeError("Telegram mesajı gönderilemedi.")
 
-def main():
-    yeni = {}
 
-    for sunucu, url in SAYFALAR.items():
-        yeni[sunucu] = fiyat_oku(url)
+def main():
+    yeni = fiyatlari_oku()
 
     eski = None
 
     if STATE_FILE.exists():
-        eski = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        try:
+            veri = json.loads(
+                STATE_FILE.read_text(encoding="utf-8")
+            )
+
+            if veri.get("_kaynak") == KAYNAK:
+                eski = veri
+
+        except (json.JSONDecodeError, AttributeError):
+            eski = None
+
+    kaydedilecek = {
+        "_kaynak": KAYNAK,
+        **yeni
+    }
 
     STATE_FILE.write_text(
-        json.dumps(yeni, ensure_ascii=False, indent=2),
+        json.dumps(kaydedilecek, ensure_ascii=False, indent=2),
         encoding="utf-8"
     )
 
     if eski is None:
-        mesaj = "🟢 GB FİYAT TAKİBİ BAŞLADI\n\n"
+        mesaj = (
+            "🟢 GB FİYAT TAKİBİ BAŞLADI\n"
+            "Kaynak: GBucuz / Kopazar\n"
+            "Birim: 1 GB = 100M\n\n"
+        )
 
         for sunucu, fiyat in yeni.items():
             mesaj += (
                 f"{sunucu}\n"
-                f"Bize Sat: {fiyat['bize_sat']:.2f} TL\n"
-                f"Satın Al: {fiyat['satin_al']:.2f} TL\n\n"
+                f"Kopazar satış: {fiyat['satin_al']:.2f} TL\n"
+                f"Kopazar alış: {fiyat['bize_sat']:.2f} TL\n\n"
             )
 
         telegram(mesaj)
@@ -92,8 +138,8 @@ def main():
 
     for sunucu, fiyat in yeni.items():
         for alan, ad in [
-            ("bize_sat", "Bize Sat"),
-            ("satin_al", "Satın Al")
+            ("satin_al", "Kopazar satış"),
+            ("bize_sat", "Kopazar alış")
         ]:
             onceki = eski[sunucu][alan]
             simdiki = fiyat[alan]
@@ -115,5 +161,7 @@ def main():
             + "\n\n".join(degisiklikler)
         )
 
+
 if __name__ == "__main__":
     main()
+```
